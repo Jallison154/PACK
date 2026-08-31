@@ -1,10 +1,65 @@
 # Pack — Self-Hosted Deployment
 
-Deploy Pack as a **static production web app** on Ubuntu/Debian (Proxmox LXC). No Docker required.
+Deploy Pack as a **static production web app**. Two supported paths:
+
+- **[Docker / Portainer](#docker--portainer-deployment)** — build once, run anywhere with a stack file.
+- **Bare-metal Ubuntu/Debian (Proxmox LXC)** — see [below](#one-command-install), no Docker required.
 
 **Production URL (example):** `https://pack.okamidesigns.com`
 
 Pack is a client-side PWA. Nginx serves the built files only. **Pack Member data in the browser stays on each user's device** (IndexedDB). Server-side paths under `/opt/pack/data`, `/opt/pack/backups`, and `/opt/pack/uploads` are reserved for future use and are never overwritten by updates.
+
+---
+
+## Docker / Portainer deployment
+
+Pack ships a multi-stage [`Dockerfile`](./Dockerfile) — Node 22 builds the Vite app, then Nginx (`nginx.conf`) serves the static `dist/` output. Vite embeds `VITE_*` variables **at build time**, so they're passed in as Docker build args (see [`docker-compose.yml`](./docker-compose.yml)), not runtime env vars.
+
+### Option A — Portainer (Git-backed stack)
+
+1. In Portainer: **Stacks → Add stack → Repository**.
+2. Repository URL: `https://github.com/Jallison154/PACK.git`, reference `refs/heads/main`, Compose path `docker-compose.yml`.
+3. Under **Environment variables**, add:
+
+   | Variable | Required | Notes |
+   |----------|----------|-------|
+   | `VITE_MAPBOX_ACCESS_TOKEN` | **Yes** | Public Mapbox token (`pk.*`). Build fails without it. |
+   | `VITE_SUPABASE_URL` | For sync | Supabase project URL |
+   | `VITE_SUPABASE_ANON_KEY` | For sync | Supabase anon/public key |
+   | `VITE_APP_URL` | Recommended | e.g. `https://pack.okamidesigns.com` |
+   | `PORT` | No | Host port to publish (default `8080`) |
+
+4. **Deploy the stack.** Portainer builds the image from the repo and starts `pack-web`.
+5. Point your reverse proxy / Cloudflare Tunnel at `http://<host>:<PORT>` (default `8080`) — see [Cloudflare Tunnel notes](#cloudflare-tunnel-notes) below; the ingress target is just `http://127.0.0.1:8080` instead of `:80`.
+
+To **update**: re-pull and redeploy the stack from Portainer (or enable GitOps auto-update). Since the app is a stateless static build, redeploying always replaces the whole container — there's no in-place data to preserve on the server side.
+
+### Option B — CLI (`docker compose`)
+
+```bash
+git clone https://github.com/Jallison154/PACK.git
+cd PACK
+cp .env.example .env
+# edit .env — set VITE_MAPBOX_ACCESS_TOKEN (and Supabase vars if using sync)
+
+docker compose up -d --build
+```
+
+Open `http://localhost:8080`.
+
+Updating:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+### Notes
+
+- The container publishes port **80 internally**, mapped to host **`${PORT:-8080}`** — chosen so Pack can run alongside another site already bound to 80/443 on the same Docker host (e.g. the main Okami Designs website stack). Change `PORT` if you need a different host port.
+- `VITE_MAPBOX_ACCESS_TOKEN` is enforced at **build** time (`docker-compose.yml` uses `${VITE_MAPBOX_ACCESS_TOKEN:?...}`) — the build fails fast with a clear error instead of shipping a broken Places map.
+- Changing any `VITE_*` value requires a rebuild (`docker compose up -d --build`), not just a restart — they're baked into the JS bundle.
+- No volumes are required for normal operation; Pack Member data lives in the browser (IndexedDB), not on the server.
 
 ---
 
@@ -468,8 +523,8 @@ sudo journalctl -u cloudflared -f
 | **Build command** | `npm run build` |
 | **Output directory** | `dist/` |
 | **Web root** | `/var/www/pack` |
-| **Env vars** | None required |
-| **Docker** | Not required |
+| **Env vars** | None required for local-only mode; `VITE_MAPBOX_ACCESS_TOKEN` required for maps |
+| **Docker** | Optional — see [Docker / Portainer deployment](#docker--portainer-deployment) |
 
 ---
 

@@ -55,7 +55,16 @@ npm run build
 npm run preview
 ```
 
-Production output is written to **`dist/`**. For self-hosted deployment (Nginx, Proxmox LXC, Cloudflare Tunnel), see **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
+Production output is written to **`dist/`**. For self-hosted deployment (Docker/Portainer, Nginx, Proxmox LXC, Cloudflare Tunnel), see **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
+
+### Docker / Portainer
+
+```bash
+cp .env.example .env   # set VITE_MAPBOX_ACCESS_TOKEN (and Supabase if using sync)
+docker compose up -d --build
+```
+
+Open [http://localhost:8080](http://localhost:8080). See **[DEPLOYMENT.md](./DEPLOYMENT.md#docker--portainer-deployment)** for the Portainer Git-stack setup.
 
 ## Native Apps
 
