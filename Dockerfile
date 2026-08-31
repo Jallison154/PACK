@@ -2,8 +2,12 @@
 # Multi-stage: build the Vite SPA with Node, serve the static output with Nginx.
 # Vite embeds VITE_* variables at build time, so they must be passed as build args
 # (see docker-compose.yml). Node 22 matches the "engines" requirement in package.json.
+#
+# Build stage uses a glibc-based image (not Alpine/musl): Vite 8 pulls in
+# rolldown's platform-specific native binding as an optional dependency, which
+# hits a known npm bug (npm/cli#4828) resolving optional deps on musl libc.
 
-FROM node:22-alpine AS build
+FROM node:22-slim AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
