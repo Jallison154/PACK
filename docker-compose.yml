@@ -1,29 +1,29 @@
-version: '3.8'
-
 services:
   pack-web:
     # Rebuild on every deploy; otherwise Portainer's "Pull and redeploy" reuses the old image.
     pull_policy: build
     build:
       context: .
+      # Vite bakes these into the app, so changing one needs a redeploy, not a restart.
       args:
         VITE_APP_URL: ${VITE_APP_URL:-https://pack.okamidesigns.com}
-        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
-        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
-        VITE_MAPBOX_ACCESS_TOKEN: ${VITE_MAPBOX_ACCESS_TOKEN:?VITE_MAPBOX_ACCESS_TOKEN is required — set it in the stack environment}
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:?VITE_SUPABASE_URL is required, nobody can sign in without it}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:?VITE_SUPABASE_ANON_KEY is required, nobody can sign in without it}
+        VITE_MAPBOX_ACCESS_TOKEN: ${VITE_MAPBOX_ACCESS_TOKEN:?VITE_MAPBOX_ACCESS_TOKEN is required, set it in the stack environment}
         VITE_BUILD_ID: ${VITE_BUILD_ID:-}
     container_name: pack-web
     ports:
-      # Default to 8080 so this can run alongside another site (e.g. port 80/443)
-      # on the same Docker host. Point your reverse proxy / Cloudflare Tunnel here.
+      # A port ("8080") or an address and port ("192.168.10.76:80").
+      # Point your reverse proxy / Cloudflare Tunnel here.
       - "${PORT:-8080}:80"
     restart: unless-stopped
-    # Optional: for local/CLI deploys with a real .env file (cp .env.example .env).
-    # Skipped harmlessly when absent (e.g. Portainer Git-stack deploys, which read
-    # the vars from the stack's own environment settings instead).
-    env_file:
-      - path: .env
-        required: false
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     networks:
       - pack-network
 

@@ -24,8 +24,9 @@ npm-debug.log*
 .vscode
 .idea
 
-supabase/.branches
-supabase/.temp
+supabase
+.github
+*.md
 
 Dockerfile
 docker-compose.yml

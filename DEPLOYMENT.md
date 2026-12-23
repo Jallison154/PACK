@@ -24,13 +24,15 @@ Pack ships a multi-stage [`Dockerfile`](./Dockerfile) — Node 22 builds the Vit
    | Variable | Required | Notes |
    |----------|----------|-------|
    | `VITE_MAPBOX_ACCESS_TOKEN` | **Yes** | Public Mapbox token (`pk.*`). Build fails without it. |
-   | `VITE_SUPABASE_URL` | For sync | Supabase project URL |
-   | `VITE_SUPABASE_ANON_KEY` | For sync | Supabase anon/public key |
+   | `VITE_SUPABASE_URL` | **Yes** | Supabase project URL. Nobody can sign in without it. |
+   | `VITE_SUPABASE_ANON_KEY` | **Yes** | Supabase anon/public key |
    | `VITE_APP_URL` | Recommended | e.g. `https://pack.okamidesigns.com` |
-   | `PORT` | No | Host port to publish (default `8080`) |
+   | `PORT` | No | Host port, or address and port such as `192.168.10.76:80` (default `8080`) |
 
 4. **Deploy the stack.** Portainer builds the image from the repo and starts `pack-web`.
 5. Point your reverse proxy / Cloudflare Tunnel at `http://<host>:<PORT>` (default `8080`) — see [Cloudflare Tunnel notes](#cloudflare-tunnel-notes) below; the ingress target is just `http://127.0.0.1:8080` instead of `:80`.
+
+To **check** a running site: `bash scripts/check-web.sh http://<host>:<PORT>`. Portainer also shows the container as *healthy* once it serves pages.
 
 To **update**: re-pull and redeploy the stack from Portainer (or enable GitOps auto-update). Since the app is a stateless static build, redeploying always replaces the whole container — there's no in-place data to preserve on the server side.
 
@@ -40,7 +42,7 @@ To **update**: re-pull and redeploy the stack from Portainer (or enable GitOps a
 git clone https://github.com/Jallison154/PACK.git
 cd PACK
 cp .env.example .env
-# edit .env — set VITE_MAPBOX_ACCESS_TOKEN (and Supabase vars if using sync)
+# edit .env — set the Mapbox and Supabase values
 
 docker compose up -d --build
 ```
