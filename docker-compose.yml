@@ -2,6 +2,8 @@ version: '3.8'
 
 services:
   pack-web:
+    # Rebuild on every deploy; otherwise Portainer's "Pull and redeploy" reuses the old image.
+    pull_policy: build
     build:
       context: .
       args:
