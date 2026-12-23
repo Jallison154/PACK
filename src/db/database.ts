@@ -4,11 +4,17 @@ import {
   SQLiteConnection,
   SQLiteDBConnection,
 } from '@capacitor-community/sqlite'
-import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js'
+import initSqlJs, { type Database as SqlJsDatabase, type SqlValue } from 'sql.js'
 import sqlWasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url'
 import { MIGRATIONS } from './schema'
 
 type QueryResult = Record<string, unknown>
+
+/** Statements issued through a transaction are never queued for sync automatically. */
+export interface DbTransaction {
+  query<T = QueryResult>(sql: string, params?: unknown[]): Promise<T[]>
+  run(sql: string, params?: unknown[]): Promise<number>
+}
 
 class DatabaseService {
   private sqliteConn: SQLiteConnection | null = null
@@ -17,7 +23,7 @@ class DatabaseService {
   private activeUserId: string | null = null
   private initialized = false
   private readonly isNative = Capacitor.isNativePlatform()
-  private syncNotifyDisabled = false
+  private lockTail: Promise<unknown> = Promise.resolve()
 
   getActiveUserId(): string | null {
     return this.activeUserId
@@ -37,15 +43,31 @@ class DatabaseService {
     return `pack_${this.activeUserId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
   }
 
+  /**
+   * Runs one writer at a time. Exporting the web database closes any open
+   * transaction, so exports and user switches must take this lock too.
+   * Not re-entrant: never call locked methods from inside a locked callback.
+   */
+  private withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.lockTail.then(fn)
+    this.lockTail = result.catch(() => undefined)
+    return result
+  }
+
   async attachUser(userId: string): Promise<void> {
-    if (this.activeUserId === userId && this.initialized) return
-    await this.detachUser()
-    this.activeUserId = userId
-    this.initialized = false
-    await this.init()
+    await this.withLock(async () => {
+      if (this.activeUserId === userId && this.initialized) return
+      await this.detachUnlocked()
+      this.activeUserId = userId
+      await this.initUnlocked()
+    })
   }
 
   async detachUser(): Promise<void> {
+    await this.withLock(() => this.detachUnlocked())
+  }
+
+  private async detachUnlocked(): Promise<void> {
     if (this.webDb && this.activeUserId) {
       try {
         const data = this.webDb.export()
@@ -70,6 +92,14 @@ class DatabaseService {
   }
 
   async init(): Promise<void> {
+    if (!this.activeUserId) {
+      throw new Error('Pack database is not attached to an authenticated user.')
+    }
+    if (this.initialized) return
+    await this.withLock(() => this.initUnlocked())
+  }
+
+  private async initUnlocked(): Promise<void> {
     if (!this.activeUserId) {
       throw new Error('Pack database is not attached to an authenticated user.')
     }
@@ -141,7 +171,10 @@ class DatabaseService {
 
   async query<T = QueryResult>(sql: string, params: unknown[] = []): Promise<T[]> {
     await this.init()
+    return this.queryRaw<T>(sql, params)
+  }
 
+  private async queryRaw<T = QueryResult>(sql: string, params: unknown[] = []): Promise<T[]> {
     if (this.isNative && this.nativeDb) {
       const result = await this.nativeDb.query(sql, params)
       return (result.values ?? []) as T[]
@@ -149,91 +182,113 @@ class DatabaseService {
 
     if (this.webDb) {
       const stmt = this.webDb.prepare(sql)
-      stmt.bind(params)
-      const rows: T[] = []
-      while (stmt.step()) {
-        rows.push(stmt.getAsObject() as T)
+      try {
+        stmt.bind(params as SqlValue[])
+        const rows: T[] = []
+        while (stmt.step()) {
+          rows.push(stmt.getAsObject() as T)
+        }
+        return rows
+      } finally {
+        stmt.free()
       }
-      stmt.free()
-      await this.persistWeb()
-      return rows
     }
 
     return []
   }
 
-  async run(sql: string, params: unknown[] = []): Promise<number> {
-    await this.init()
-
+  private async runRaw(sql: string, params: unknown[] = []): Promise<number> {
     if (this.isNative && this.nativeDb) {
-      const result = await this.nativeDb.run(sql, params)
-      await this.notifySyncChange(sql, params)
+      const result = await this.nativeDb.run(sql, params, false)
       return result.changes?.changes ?? 0
     }
 
     if (this.webDb) {
-      this.webDb.run(sql, params)
-      const changes = (
-        this.webDb as SqlJsDatabase & { getRowsModified?: () => number }
-      ).getRowsModified?.() ?? 0
-      await this.persistWeb()
-      await this.notifySyncChange(sql, params)
-      return changes
+      this.webDb.run(sql, params as SqlValue[])
+      return (
+        (this.webDb as SqlJsDatabase & { getRowsModified?: () => number }).getRowsModified?.() ?? 0
+      )
     }
 
     return 0
   }
 
-  async withoutSyncNotifications<T>(fn: () => Promise<T>): Promise<T> {
-    const previous = this.syncNotifyDisabled
-    this.syncNotifyDisabled = true
-    try {
-      return await fn()
-    } finally {
-      this.syncNotifyDisabled = previous
-    }
+  /**
+   * Apply several statements atomically. Everything rolls back if `fn` throws.
+   * Use only the supplied `tx` inside `fn`; calling `db.run` there would deadlock.
+   */
+  async transaction<T>(fn: (tx: DbTransaction) => Promise<T>): Promise<T> {
+    await this.init()
+
+    return this.withLock(async () => {
+      if (!this.initialized) {
+        throw new Error('Pack database is not attached to an authenticated user.')
+      }
+
+      let wrote = false
+      const tx: DbTransaction = {
+        query: (sql, params) => this.queryRaw(sql, params),
+        run: (sql, params) => {
+          wrote = true
+          return this.runRaw(sql, params)
+        },
+      }
+
+      if (this.isNative) await this.nativeDb!.beginTransaction()
+      else this.webDb!.run('BEGIN')
+
+      let result: T
+      try {
+        result = await fn(tx)
+        if (this.isNative) await this.nativeDb!.commitTransaction()
+        else this.webDb!.run('COMMIT')
+      } catch (error) {
+        try {
+          if (this.isNative) await this.nativeDb!.rollbackTransaction()
+          else this.webDb!.run('ROLLBACK')
+        } catch {
+          // SQLite may already have rolled back; report the original error.
+        }
+        throw error
+      }
+
+      if (wrote) await this.persistWeb()
+      return result
+    })
   }
 
-  private async notifySyncChange(sql: string, params: unknown[]): Promise<void> {
-    if (this.syncNotifyDisabled) return
-    const normalized = sql.trim().toUpperCase()
-    if (normalized.startsWith('SELECT') || normalized.includes('sync_queue')) return
+  /** Run one write and, for synced tables, queue it for upload in the same transaction. */
+  async run(sql: string, params: unknown[] = []): Promise<number> {
+    const queue = await import('../services/sync/queue')
+    const parsed = queue.parseWriteForSync(sql, params)
 
-    this.syncNotifyDisabled = true
-    try {
-      const { isCloudSyncEnabled } = await import('../services/sync/types')
-      if (!isCloudSyncEnabled()) return
-
-      const { parseWriteForSync, enqueueSyncChange, loadRowPayload } = await import(
-        '../services/sync/queue'
-      )
-      const parsed = parseWriteForSync(sql, params)
-      if (!parsed) return
-
-      if (parsed.operation === 'delete') {
-        await enqueueSyncChange(parsed.table, parsed.recordId, parsed.operation, {
-          id: parsed.recordId,
-        })
-        return
+    const changes = await this.transaction(async (tx) => {
+      const count = await tx.run(sql, params)
+      if (parsed) {
+        const payload =
+          parsed.operation === 'delete'
+            ? { id: parsed.recordId }
+            : await queue.loadRowPayload(parsed.table, parsed.recordId, tx)
+        if (payload) {
+          await queue.enqueueInTransaction(
+            tx,
+            parsed.table,
+            parsed.recordId,
+            parsed.operation,
+            payload,
+          )
+        }
       }
+      return count
+    })
 
-      const row = await loadRowPayload(parsed.table, parsed.recordId)
-      if (row) {
-        await enqueueSyncChange(parsed.table, parsed.recordId, parsed.operation, row)
-      }
-    } catch {
-      // Sync enqueue is best-effort; never block local writes.
-    } finally {
-      this.syncNotifyDisabled = false
-    }
+    if (parsed) queue.requestSyncAfterChange()
+    return changes
   }
 
   async exportDatabase(): Promise<Uint8Array | null> {
     await this.init()
-    if (this.webDb) {
-      return this.webDb.export()
-    }
-    return null
+    return this.withLock(async () => this.webDb?.export() ?? null)
   }
 
   async importDatabase(data: Uint8Array): Promise<void> {
@@ -242,8 +297,10 @@ class DatabaseService {
     const SQL = await initSqlJs({
       locateFile: () => sqlWasmUrl,
     })
-    this.webDb = new SQL.Database(data)
-    await this.persistWeb()
+    await this.withLock(async () => {
+      this.webDb = new SQL.Database(data)
+      await this.persistWeb()
+    })
   }
 
   private async persistWeb(): Promise<void> {
@@ -252,8 +309,9 @@ class DatabaseService {
     await this.saveToIndexedDB(data, this.storageKey())
   }
 
+  /** Rejects on read errors: treating one as "no data" would overwrite the saved Pack. */
   private async loadFromIndexedDB(key: string): Promise<Uint8Array | null> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const request = indexedDB.open('pack_storage', 1)
       request.onupgradeneeded = () => {
         request.result.createObjectStore('database')
@@ -262,9 +320,9 @@ class DatabaseService {
         const tx = request.result.transaction('database', 'readonly')
         const getReq = tx.objectStore('database').get(key)
         getReq.onsuccess = () => resolve(getReq.result ?? null)
-        getReq.onerror = () => resolve(null)
+        getReq.onerror = () => reject(getReq.error)
       }
-      request.onerror = () => resolve(null)
+      request.onerror = () => reject(request.error)
     })
   }
 

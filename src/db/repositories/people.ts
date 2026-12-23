@@ -412,12 +412,22 @@ export async function updatePerson(id: string, input: PersonInput): Promise<Pers
   return person
 }
 
+async function interactionIdsFor(personId: string): Promise<string[]> {
+  const rows = await db.query<{ id: string }>('SELECT id FROM interactions WHERE person_id = ?', [
+    personId,
+  ])
+  return rows.map((row) => row.id)
+}
+
 export async function deletePerson(id: string): Promise<void> {
   await assertPersonExists(id)
   const countBefore = await countPackMembers()
   const now = new Date().toISOString()
 
-  await db.run('DELETE FROM interactions WHERE person_id = ?', [id])
+  // One statement per interaction: each deletion has to be queued for sync by its own id.
+  for (const interaction of await interactionIdsFor(id)) {
+    await db.run('DELETE FROM interactions WHERE id = ?', [interaction])
+  }
   await db.run('DELETE FROM person_tags WHERE person_id = ?', [id])
   const changes = await db.run(
     'UPDATE people SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
@@ -492,72 +502,77 @@ export async function mergePeople(keepId: string, mergeId: string): Promise<Pers
   const merge = await assertPersonExists(mergeId)
   const countBefore = await countPackMembers()
 
-  await db.withoutSyncNotifications(async () => {
-    await db.run('UPDATE interactions SET person_id = ? WHERE person_id = ?', [keepId, mergeId])
+  const mergedAt = new Date().toISOString()
+  for (const interaction of await interactionIdsFor(mergeId)) {
+    await db.run('UPDATE interactions SET person_id = ?, updated_at = ? WHERE id = ?', [
+      keepId,
+      mergedAt,
+      interaction,
+    ])
+  }
 
-    const mergeTagRows = await db.query<{ tag_id: string }>(
-      'SELECT tag_id FROM person_tags WHERE person_id = ?',
-      [mergeId],
-    )
-    for (const row of mergeTagRows) {
-      await db.run('INSERT OR IGNORE INTO person_tags (person_id, tag_id) VALUES (?, ?)', [
-        keepId,
-        row.tag_id,
-      ])
-    }
+  const mergeTagRows = await db.query<{ tag_id: string }>(
+    'SELECT tag_id FROM person_tags WHERE person_id = ?',
+    [mergeId],
+  )
+  for (const row of mergeTagRows) {
+    await db.run('INSERT OR IGNORE INTO person_tags (person_id, tag_id) VALUES (?, ?)', [
+      keepId,
+      row.tag_id,
+    ])
+  }
 
-    await db.run(
-      `UPDATE people SET
-        phone = COALESCE(phone, ?),
-        email = COALESCE(email, ?),
-        company = COALESCE(company, ?),
-        company_id = COALESCE(company_id, ?),
-        job_title = COALESCE(job_title, ?),
-        where_met = COALESCE(where_met, ?),
-        event = COALESCE(event, ?),
-        city = COALESCE(city, ?),
-        state = COALESCE(state, ?),
-        location_id = COALESCE(location_id, ?),
-        where_met_place_id = COALESCE(where_met_place_id, ?),
-        last_seen_place_id = COALESCE(last_seen_place_id, ?),
-        home_address = COALESCE(home_address, ?),
-        work_location = COALESCE(work_location, ?),
-        notes = ?,
-        last_interaction_notes = ?,
-        is_favorite = CASE WHEN is_favorite = 1 OR ? = 1 THEN 1 ELSE 0 END,
-        updated_at = ?
-      WHERE id = ?`,
-      [
-        merge.phone,
-        merge.email,
-        merge.company,
-        merge.companyId,
-        merge.jobTitle,
-        merge.whereMet,
-        merge.event,
-        merge.city,
-        merge.state,
-        merge.locationId,
-        merge.whereMetPlaceId,
-        merge.lastSeenPlaceId,
-        merge.homeAddress,
-        merge.workLocation,
-        joinNotes(keep.notes, merge.notes) ?? null,
-        joinNotes(keep.lastInteractionNotes, merge.lastInteractionNotes) ?? null,
-        merge.isFavorite ? 1 : 0,
-        new Date().toISOString(),
-        keepId,
-      ],
-    )
+  await db.run(
+    `UPDATE people SET
+      phone = COALESCE(phone, ?),
+      email = COALESCE(email, ?),
+      company = COALESCE(company, ?),
+      company_id = COALESCE(company_id, ?),
+      job_title = COALESCE(job_title, ?),
+      where_met = COALESCE(where_met, ?),
+      event = COALESCE(event, ?),
+      city = COALESCE(city, ?),
+      state = COALESCE(state, ?),
+      location_id = COALESCE(location_id, ?),
+      where_met_place_id = COALESCE(where_met_place_id, ?),
+      last_seen_place_id = COALESCE(last_seen_place_id, ?),
+      home_address = COALESCE(home_address, ?),
+      work_location = COALESCE(work_location, ?),
+      notes = ?,
+      last_interaction_notes = ?,
+      is_favorite = CASE WHEN is_favorite = 1 OR ? = 1 THEN 1 ELSE 0 END,
+      updated_at = ?
+    WHERE id = ?`,
+    [
+      merge.phone,
+      merge.email,
+      merge.company,
+      merge.companyId,
+      merge.jobTitle,
+      merge.whereMet,
+      merge.event,
+      merge.city,
+      merge.state,
+      merge.locationId,
+      merge.whereMetPlaceId,
+      merge.lastSeenPlaceId,
+      merge.homeAddress,
+      merge.workLocation,
+      joinNotes(keep.notes, merge.notes) ?? null,
+      joinNotes(keep.lastInteractionNotes, merge.lastInteractionNotes) ?? null,
+      merge.isFavorite ? 1 : 0,
+      new Date().toISOString(),
+      keepId,
+    ],
+  )
 
-    await syncPersonTags(keepId, [...new Set([...keep.tags, ...merge.tags])])
-    await db.run('DELETE FROM person_tags WHERE person_id = ?', [mergeId])
-    const mergeDeletedAt = new Date().toISOString()
-    await db.run(
-      'UPDATE people SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
-      [mergeDeletedAt, mergeDeletedAt, mergeId],
-    )
-  })
+  await syncPersonTags(keepId, [...new Set([...keep.tags, ...merge.tags])])
+  await db.run('DELETE FROM person_tags WHERE person_id = ?', [mergeId])
+  const mergeDeletedAt = new Date().toISOString()
+  await db.run(
+    'UPDATE people SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+    [mergeDeletedAt, mergeDeletedAt, mergeId],
+  )
 
   const person = await getPersonById(keepId)
   if (!person) {
@@ -575,24 +590,7 @@ export async function mergePeople(keepId: string, mergeId: string): Promise<Pers
     warnUnexpectedPersonCountChange('UPDATE', keepId, countBefore, countAfter)
   }
 
-  if (await isCloudSyncEnabled()) {
-    const { enqueueSyncChange } = await import('../../services/sync/queue')
-    const keepRow = await db.query('SELECT * FROM people WHERE id = ?', [keepId])
-    if (keepRow[0]) {
-      await enqueueSyncChange('people', keepId, 'update', keepRow[0] as Record<string, unknown>)
-    }
-    const mergeRow = await db.query('SELECT * FROM people WHERE id = ?', [mergeId])
-    if (mergeRow[0]) {
-      await enqueueSyncChange('people', mergeId, 'update', mergeRow[0] as Record<string, unknown>)
-    }
-  }
-
   return person
-}
-
-async function isCloudSyncEnabled(): Promise<boolean> {
-  const { isCloudSyncEnabled: enabled } = await import('../../services/sync/types')
-  return enabled()
 }
 
 export async function getPersonById(id: string): Promise<PersonWithTags | null> {

@@ -1,5 +1,5 @@
 export const DB_NAME = 'pack_db'
-export const DB_VERSION = 9
+export const DB_VERSION = 10
 
 export const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS people (
@@ -183,4 +183,15 @@ export const MIGRATIONS = [
   `ALTER TABLE places ADD COLUMN source TEXT DEFAULT 'manual'`,
   `ALTER TABLE places ADD COLUMN feature_type TEXT`,
   `CREATE INDEX IF NOT EXISTS idx_places_mapbox_id ON places(mapbox_id)`,
+
+  // v10 — records known to exist in the cloud, so a missing one means "deleted elsewhere"
+  `CREATE TABLE IF NOT EXISTS sync_known (
+    table_name TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    PRIMARY KEY (table_name, record_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS sync_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
 ]

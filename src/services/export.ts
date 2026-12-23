@@ -1,8 +1,10 @@
 import { db } from '../db/database'
 import type { PersonWithTags } from '../types'
+import { LOCAL_COLUMNS, enqueueCurrentRow, hasUniqueName } from './sync/localRecords'
+import { RESTORE_FLAG, requestSyncAfterChange } from './sync/queue'
 
 export async function exportToJSON(): Promise<string> {
-  const [people, interactions, places, locations, companies, tags, personTags] = await Promise.all([
+  const [people, interactions, places, locations, companies, tags, personTags, households] = await Promise.all([
     db.query('SELECT * FROM people'),
     db.query('SELECT * FROM interactions'),
     db.query('SELECT * FROM places'),
@@ -10,13 +12,14 @@ export async function exportToJSON(): Promise<string> {
     db.query('SELECT * FROM companies'),
     db.query('SELECT * FROM tags'),
     db.query('SELECT * FROM person_tags'),
+    db.query('SELECT * FROM households'),
   ])
 
   return JSON.stringify(
     {
       version: 2,
       exportedAt: new Date().toISOString(),
-      data: { people, interactions, places, locations, companies, tags, personTags },
+      data: { people, interactions, places, locations, companies, tags, personTags, households },
     },
     null,
     2,
@@ -71,142 +74,114 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
+type BackupRow = Record<string, unknown>
+
+function backupRows(data: Record<string, unknown>, key: string): BackupRow[] {
+  const rows = data[key] ?? []
+  if (!Array.isArray(rows)) throw new Error(`Invalid backup format: ${key}`)
+  return rows as BackupRow[]
+}
+
+function backupId(row: BackupRow, table: string): string {
+  if (typeof row.id !== 'string' || !row.id) {
+    throw new Error(`Invalid backup format: a record in ${table} has no id`)
+  }
+  return row.id
+}
+
+/**
+ * Restore a JSON backup. Records in the backup replace the ones with the same id;
+ * everything else on the device is kept. A bad file changes nothing.
+ */
 export async function importFromJSON(jsonStr: string): Promise<void> {
-  const parsed = JSON.parse(jsonStr)
-  const { data } = parsed
+  const data = JSON.parse(jsonStr)?.data as Record<string, unknown> | undefined
+  if (!data || typeof data !== 'object') throw new Error('Invalid backup format')
 
-  if (!data) throw new Error('Invalid backup format')
+  await db.transaction(async (tx) => {
+    // Backup id -> id already used on this device for the same company or tag name.
+    const renamed = new Map<string, string>()
 
-  const tables = [
-    'person_tags',
-    'interactions',
-    'people',
-    'places',
-    'tags',
-    'companies',
-    'locations',
-  ]
+    const restore = async (table: keyof typeof LOCAL_COLUMNS, rows: BackupRow[]) => {
+      for (const source of rows) {
+        const id = backupId(source, table)
 
-  for (const table of tables) {
-    await db.run(`DELETE FROM ${table}`)
-  }
+        if (hasUniqueName(table)) {
+          const [sameName] = await tx.query<{ id: string }>(
+            `SELECT id FROM ${table} WHERE name = ? AND id <> ?`,
+            [source.name ?? null, id],
+          )
+          if (sameName) {
+            renamed.set(id, sameName.id)
+            continue
+          }
+        }
 
-  for (const place of data.places ?? []) {
-    await db.run(
-      `INSERT INTO places (
-        id, name, address, city, state, latitude, longitude, category, notes, is_favorite, created_at, updated_at, deleted_at, sync_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        place.id,
-        place.name,
-        place.address ?? null,
-        place.city ?? null,
-        place.state ?? null,
-        place.latitude ?? null,
-        place.longitude ?? null,
-        place.category ?? null,
-        place.notes ?? null,
-        place.is_favorite ?? 0,
-        place.created_at,
-        place.updated_at ?? place.created_at,
-        place.deleted_at ?? null,
-        place.sync_version ?? 1,
-      ],
-    )
-  }
+        const row = { ...source }
+        if (table === 'people') {
+          row.where_met_place_id ??= row.location_id
+          row.company_id = renamed.get(String(row.company_id)) ?? row.company_id
+        }
+        if (table === 'people' || table === 'places' || table === 'interactions') {
+          row.updated_at ??= row.created_at
+        }
 
-  for (const loc of data.locations ?? []) {
-    await db.run(
-      'INSERT INTO locations (id, name, city, state, type, created_at, sync_version) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [loc.id, loc.name, loc.city, loc.state, loc.type, loc.created_at, loc.sync_version ?? 1],
-    )
-  }
+        const columns = LOCAL_COLUMNS[table].filter((column) => row[column] !== undefined)
+        const values = columns.map((column) => row[column])
+        const exists = await tx.query(`SELECT id FROM ${table} WHERE id = ?`, [id])
+        if (exists.length > 0) {
+          await tx.run(
+            `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
+            [...values, id],
+          )
+        } else {
+          await tx.run(
+            `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+            values,
+          )
+        }
+        await enqueueCurrentRow(tx, table, id, { [RESTORE_FLAG]: true })
+      }
+    }
 
-  for (const comp of data.companies ?? []) {
-    await db.run(
-      'INSERT INTO companies (id, name, created_at, sync_version) VALUES (?, ?, ?, ?)',
-      [comp.id, comp.name, comp.created_at, comp.sync_version ?? 1],
-    )
-  }
+    await restore('households', backupRows(data, 'households'))
+    await restore('companies', backupRows(data, 'companies'))
+    await restore('places', backupRows(data, 'places'))
+    await restore('tags', backupRows(data, 'tags'))
+    await restore('people', backupRows(data, 'people'))
+    await restore('interactions', backupRows(data, 'interactions'))
 
-  for (const tag of data.tags ?? []) {
-    await db.run(
-      'INSERT INTO tags (id, name, created_at, sync_version) VALUES (?, ?, ?, ?)',
-      [tag.id, tag.name, tag.created_at, tag.sync_version ?? 1],
-    )
-  }
+    for (const loc of backupRows(data, 'locations')) {
+      await tx.run(
+        'INSERT OR IGNORE INTO locations (id, name, city, state, type, created_at, sync_version) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [
+          backupId(loc, 'locations'),
+          loc.name ?? null,
+          loc.city ?? null,
+          loc.state ?? null,
+          loc.type ?? null,
+          loc.created_at ?? null,
+          loc.sync_version ?? 1,
+        ],
+      )
+    }
 
-  for (const person of data.people ?? []) {
-    await db.run(
-      `INSERT INTO people (
-        id, name, workspace, phone, email, company, company_id, job_title,
-        where_met, event, city, state, location_id, where_met_place_id,
-        date_met, notes, relationship_type, household_id, home_address, work_location,
-        last_seen_at, last_seen_place_id, last_seen_date, last_interaction_notes,
-        profile_color, is_favorite, created_at, updated_at, sync_version, deleted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        person.id,
-        person.name,
-        person.workspace ?? 'work',
-        person.phone ?? null,
-        person.email ?? null,
-        person.company ?? null,
-        person.company_id ?? null,
-        person.job_title ?? null,
-        person.where_met ?? null,
-        person.event ?? null,
-        person.city ?? null,
-        person.state ?? null,
-        person.location_id ?? null,
-        person.where_met_place_id ?? person.location_id ?? null,
-        person.date_met ?? null,
-        person.notes ?? null,
-        person.relationship_type ?? null,
-        person.household_id ?? null,
-        person.home_address ?? null,
-        person.work_location ?? null,
-        person.last_seen_at ?? null,
-        person.last_seen_place_id ?? null,
-        person.last_seen_date ?? null,
-        person.last_interaction_notes ?? null,
-        person.profile_color ?? '#52525B',
-        person.is_favorite ?? 0,
-        person.created_at,
-        person.updated_at ?? person.created_at,
-        person.sync_version ?? 1,
-        person.deleted_at ?? null,
-      ],
-    )
-  }
+    const taggedPeople = new Set<string>()
+    for (const link of backupRows(data, 'personTags')) {
+      if (typeof link.person_id !== 'string' || typeof link.tag_id !== 'string') {
+        throw new Error('Invalid backup format: personTags')
+      }
+      await tx.run('INSERT OR IGNORE INTO person_tags (person_id, tag_id) VALUES (?, ?)', [
+        link.person_id,
+        renamed.get(link.tag_id) ?? link.tag_id,
+      ])
+      taggedPeople.add(link.person_id)
+    }
+    for (const personId of taggedPeople) {
+      await enqueueCurrentRow(tx, 'person_tags', personId)
+    }
+  })
 
-  for (const pt of data.personTags ?? []) {
-    await db.run('INSERT INTO person_tags (person_id, tag_id) VALUES (?, ?)', [
-      pt.person_id,
-      pt.tag_id,
-    ])
-  }
-
-  for (const interaction of data.interactions ?? []) {
-    await db.run(
-      `INSERT INTO interactions (
-        id, person_id, date, location, interaction_type, notes, next_follow_up, place_id, created_at, updated_at, sync_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        interaction.id,
-        interaction.person_id,
-        interaction.date,
-        interaction.location ?? null,
-        interaction.interaction_type ?? null,
-        interaction.notes ?? null,
-        interaction.next_follow_up ?? null,
-        interaction.place_id ?? null,
-        interaction.created_at,
-        interaction.updated_at ?? interaction.created_at,
-        interaction.sync_version ?? 1,
-      ],
-    )
-  }
+  requestSyncAfterChange()
 }
 
 export async function createAutomaticBackup(): Promise<void> {

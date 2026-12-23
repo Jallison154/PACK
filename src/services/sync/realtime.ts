@@ -2,6 +2,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js'
 import { db } from '../../db/database'
 import { getSupabase } from '../../lib/supabase'
 import { applyRemoteRow, type SyncTableName } from './engine'
+import { forgetRecord, hasPendingChange } from './localRecords'
 import { logSupabaseError } from './errors'
 import { notifyDataChanged } from './dataEvents'
 
@@ -43,83 +44,37 @@ function setConnectionState(state: RealtimeConnectionState): void {
 }
 
 async function handleRealtimePayload(
+  userId: string,
   table: SyncTableName,
   eventType: 'INSERT' | 'UPDATE' | 'DELETE',
   row: Record<string, unknown> | null,
   oldRow: Record<string, unknown> | null,
 ): Promise<void> {
-  if (eventType === 'DELETE') {
-    const record = oldRow ?? row
-    if (!record) return
+  const record = eventType === 'DELETE' ? (oldRow ?? row) : row
+  const recordId = String(record?.id ?? '')
+  if (!record || !recordId) return
 
-    const recordId =
-      table === 'person_tags'
-        ? String(record.person_id ?? '')
-        : String(record.id ?? '')
+  await db.transaction(async (tx) => {
+    if (db.getActiveUserId() !== userId) return
 
-    if (!recordId) return
-
-    if (table === 'person_tags') {
-      await db.withoutSyncNotifications(async () => {
-        await db.run('DELETE FROM person_tags WHERE person_id = ? AND tag_id = ?', [
-          record.person_id,
-          record.tag_id,
-        ])
-      })
-    } else if (table === 'people' || table === 'places') {
-      await db.withoutSyncNotifications(async () => {
-        const now = new Date().toISOString()
-        await db.run(`UPDATE ${table} SET deleted_at = ?, updated_at = ? WHERE id = ?`, [
-          now,
-          now,
-          recordId,
-        ])
-      })
-    } else {
-      await db.withoutSyncNotifications(async () => {
-        await db.run(`DELETE FROM ${table} WHERE id = ?`, [recordId])
-      })
+    if (eventType !== 'DELETE') {
+      await applyRemoteRow(tx, table, record)
+      return
     }
 
-    notifyDataChanged('realtime', [table])
-    return
-  }
-
-  if (!row) return
-
-  if (
-    (table === 'people' || table === 'places') &&
-    row.deleted_at != null &&
-    String(row.deleted_at).length > 0
-  ) {
-    const recordId = String(row.id ?? '')
-    if (!recordId) return
-
-    await db.withoutSyncNotifications(async () => {
+    if (await hasPendingChange(tx, table, recordId)) return
+    if (table === 'people' || table === 'places') {
       const now = new Date().toISOString()
-      await db.run(`UPDATE ${table} SET deleted_at = ?, updated_at = ? WHERE id = ?`, [
-        row.deleted_at,
-        row.updated_at ?? now,
+      await tx.run(`UPDATE ${table} SET deleted_at = ?, updated_at = ? WHERE id = ?`, [
+        now,
+        now,
         recordId,
       ])
-    })
-
-    notifyDataChanged('realtime', [table])
-    return
-  }
-
-  const recordId = String(row.id ?? row.person_id ?? '')
-  if (!recordId) return
-
-  const existing = await db.query(`SELECT id FROM ${table} WHERE id = ? LIMIT 1`, [recordId])
-
-  if (eventType === 'INSERT' && existing.length > 0) {
-    await db.withoutSyncNotifications(() => applyRemoteRow(table, row))
-  } else if (eventType === 'INSERT') {
-    await db.withoutSyncNotifications(() => applyRemoteRow(table, row))
-  } else {
-    await db.withoutSyncNotifications(() => applyRemoteRow(table, row))
-  }
+    } else {
+      await tx.run(`DELETE FROM ${table} WHERE id = ?`, [recordId])
+    }
+    await forgetRecord(tx, table, recordId)
+  })
 
   notifyDataChanged('realtime', [table])
 }
@@ -152,6 +107,7 @@ export function subscribeToRealtimeChanges(userId: string): void {
       },
       (payload) => {
         void handleRealtimePayload(
+          userId,
           table,
           payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE',
           payload.new as Record<string, unknown> | null,

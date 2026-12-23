@@ -75,9 +75,9 @@ export function useDataActions() {
       try {
         const text = await file.text()
         await importFromJSON(text)
-        alert('Database imported successfully. Refresh to see changes.')
+        alert('Backup restored. Records that are not in the backup were kept. Refresh to see changes.')
       } catch {
-        alert('Import failed. Check the file format.')
+        alert('Import failed, and nothing was changed. Check the file format.')
       } finally {
         setImporting(false)
       }

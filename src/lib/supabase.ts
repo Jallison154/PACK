@@ -7,6 +7,14 @@ import {
   validateCloudEnv,
 } from './env'
 
+const REQUEST_TIMEOUT_MS = 30_000
+
+/** Phones can leave a suspended request hanging forever, which would block later syncs. */
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  if (init?.signal || typeof AbortSignal.timeout !== 'function') return fetch(input, init)
+  return fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+}
+
 let client: SupabaseClient | null = null
 let warnedAboutConfig = false
 
@@ -32,6 +40,7 @@ export function getSupabase(): SupabaseClient | null {
       },
       global: {
         headers: { 'X-Client-Info': 'pack-web' },
+        fetch: fetchWithTimeout,
       },
     })
   }
