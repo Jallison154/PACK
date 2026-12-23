@@ -1,0 +1,49 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PORT: "8080"
+      VITE_SUPABASE_URL: https://example.supabase.co
+      VITE_SUPABASE_ANON_KEY: placeholder
+      VITE_MAPBOX_ACCESS_TOKEN: pk.placeholder
+    steps:
+      - uses: actions/checkout@v7
+      - name: Refuse to build without Supabase settings
+        run: |
+          if VITE_SUPABASE_URL= docker compose config -q; then exit 1; fi
+      - name: Build and start the stack until healthy
+        run: docker compose up --build --detach --wait --wait-timeout 60
+      - name: Check responses
+        run: bash scripts/check-web.sh http://localhost:8080
+      - name: Show logs
+        if: failure()
+        run: docker compose logs
