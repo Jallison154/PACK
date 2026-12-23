@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -11,6 +12,23 @@ const cacheVersion = `pack-${appVersion}-mapbox-v3`
 
 export default defineConfig({
   assetsInclude: ['**/*.wasm'],
+  build: {
+    rolldownOptions: {
+      output: {
+        // Kept apart from app code so a new release does not make everyone download them again.
+        codeSplitting: {
+          groups: [
+            { name: 'mapbox', test: /node_modules[\\/]mapbox-gl/, priority: 2 },
+            {
+              name: 'vendor',
+              test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|@supabase|framer-motion|motion-dom|motion-utils)[\\/]/,
+              priority: 1,
+            },
+          ],
+        },
+      },
+    },
+  },
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __BUILD_TIME__: JSON.stringify(buildTime),
@@ -57,8 +75,11 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: false,
-        navigateFallback: '/index.html',
-        globPatterns: ['**/*.{js,css,ico,png,svg,woff2,wasm,webmanifest}'],
+        // Pages come from the network first (below). These two lines stop Workbox from
+        // answering them straight from the saved copy, which would hide new releases.
+        navigateFallback: null,
+        directoryIndex: null,
+        globPatterns: ['**/*.{html,js,css,ico,png,svg,woff2,wasm,webmanifest}'],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.hostname.endsWith('supabase.co'),
@@ -68,12 +89,20 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: ({ request, url }) =>
-              request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/index.html'),
+            urlPattern: ({ request }) => request.mode === 'navigate',
             handler: 'NetworkFirst',
             options: {
               cacheName: `${cacheVersion}-html`,
               networkTimeoutSeconds: 4,
+              plugins: [
+                {
+                  // Offline or on a slow connection, always open the page saved with the
+                  // current scripts. An older copy could ask for scripts that are gone.
+                  cacheWillUpdate: async () => null,
+                  cachedResponseWillBeUsed: async () =>
+                    caches.match('/index.html', { ignoreSearch: true }),
+                },
+              ],
             },
           },
           {

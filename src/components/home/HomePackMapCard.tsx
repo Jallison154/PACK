@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { LngLatBounds, type Map as MapboxMap } from 'mapbox-gl'
+import type { Map as MapboxMap } from 'mapbox-gl'
 import { MapPin, Navigation, Maximize2, Plus } from 'lucide-react'
 import { PackMap, type PackMapPlace } from '../places/PackMap'
 import { Button } from '../ui/Button'
@@ -28,14 +28,16 @@ export function HomePackMapCard({ places }: HomePackMapCardProps) {
   const fitAllPins = () => {
     const map = mapRef.current
     if (!map || mappable.length === 0) return
-    const bounds = new LngLatBounds()
-    for (const place of mappable) {
-      bounds.extend([place.longitude!, place.latitude!])
-    }
-    if (position) bounds.extend([position.longitude, position.latitude])
-    if (!bounds.isEmpty()) {
-      map.fitBounds(bounds, { padding: 56, maxZoom: MAPBOX_USER_ZOOM, duration: 500 })
-    }
+    const points = position ? [...mappable, position] : mappable
+    const longitudes = points.map((point) => point.longitude!)
+    const latitudes = points.map((point) => point.latitude!)
+    map.fitBounds(
+      [
+        [Math.min(...longitudes), Math.min(...latitudes)],
+        [Math.max(...longitudes), Math.max(...latitudes)],
+      ],
+      { padding: 56, maxZoom: MAPBOX_USER_ZOOM, duration: 500 },
+    )
   }
 
   return (

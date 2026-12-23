@@ -150,7 +150,7 @@ function AdvancedSettings() {
         </p>
       </div>
       <InfoRow label="Map provider requested" value={mapDiagnostics.mapProviderRequested} />
-      <InfoRow label="Mapbox GL JS installed" value={mapDiagnostics.mapboxGlJsInstalled ? 'Yes' : 'No'} />
+      <InfoRow label="Mapbox GL JS loaded" value={mapDiagnostics.mapboxGlJsInstalled ? 'Yes' : 'No'} />
       <InfoRow label="Mapbox token configured" value={mapDiagnostics.mapboxTokenConfigured ? 'Yes' : 'No'} />
       <InfoRow label="Token prefix valid" value={mapDiagnostics.tokenPrefixValid ? 'Yes' : 'No'} />
       <InfoRow label="Token length" value={String(mapDiagnostics.tokenLength)} />

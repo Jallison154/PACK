@@ -1,3 +1,4 @@
+import { Suspense, lazy, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { ProfileProvider } from './context/ProfileContext'
@@ -17,9 +18,25 @@ import { EditPersonPage } from './pages/EditPersonPage'
 import { PlaceDetailPage } from './pages/PlaceDetailPage'
 import { AddPlacePage } from './pages/AddPlacePage'
 import { EditPlacePage } from './pages/EditPlacePage'
-import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage'
-import { TermsOfServicePage } from './pages/TermsOfServicePage'
-import { AdminPortal } from './pages/admin/AdminPortal'
+import { LoadBoundary } from './components/ui/LoadBoundary'
+
+const AdminPortal = lazy(() =>
+  import('./pages/admin/AdminPortal').then((m) => ({ default: m.AdminPortal })),
+)
+const PrivacyPolicyPage = lazy(() =>
+  import('./pages/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage })),
+)
+const TermsOfServicePage = lazy(() =>
+  import('./pages/TermsOfServicePage').then((m) => ({ default: m.TermsOfServicePage })),
+)
+
+function onDemand(page: ReactNode) {
+  return (
+    <LoadBoundary message="This page couldn’t load.">
+      <Suspense fallback={<AuthLoadingScreen message="Loading…" />}>{page}</Suspense>
+    </LoadBoundary>
+  )
+}
 
 function AuthenticatedApp() {
   return (
@@ -27,7 +44,7 @@ function AuthenticatedApp() {
       <UserDatabaseProvider>
         <MaintenanceGate>
           <Routes>
-            <Route path="/admin/*" element={<AdminPortal />} />
+            <Route path="/admin/*" element={onDemand(<AdminPortal />)} />
             <Route
               path="*"
               element={
@@ -49,8 +66,8 @@ function AuthenticatedApp() {
                             <Route path="/locations" element={<Navigate to="/places" replace />} />
                             <Route path="/locations/:id" element={<PlaceDetailPage />} />
                             <Route path="/dashboard" element={<Navigate to="/" replace />} />
-                            <Route path="/privacy" element={<PrivacyPolicyPage />} />
-                            <Route path="/terms" element={<TermsOfServicePage />} />
+                            <Route path="/privacy" element={onDemand(<PrivacyPolicyPage />)} />
+                            <Route path="/terms" element={onDemand(<TermsOfServicePage />)} />
                           </Route>
                           <Route path="/add" element={<AddPersonPage />} />
                           <Route path="/person/:id" element={<PersonDetailPage />} />
@@ -74,8 +91,8 @@ function PublicApp() {
   return (
     <Routes>
       <Route path="/" element={<PublicLandingPage />} />
-      <Route path="/privacy" element={<PrivacyPolicyPage publicMode />} />
-      <Route path="/terms" element={<TermsOfServicePage publicMode />} />
+      <Route path="/privacy" element={onDemand(<PrivacyPolicyPage publicMode />)} />
+      <Route path="/terms" element={onDemand(<TermsOfServicePage publicMode />)} />
       <Route
         path="/admin/*"
         element={
