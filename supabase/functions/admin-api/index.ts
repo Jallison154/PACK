@@ -99,6 +99,9 @@ Deno.serve(async (req) => {
     } = await userClient.auth.getUser()
     if (userError || !user) return json({ error: 'Unauthorized.' }, 401)
 
+    const body = req.method === 'GET' ? {} : await req.json().catch(() => ({}))
+    const action = (body.action ?? new URL(req.url).searchParams.get('action') ?? '') as string
+
     const { data: roleRow } = await adminClient
       .from('user_roles')
       .select('role')
@@ -106,12 +109,29 @@ Deno.serve(async (req) => {
       .maybeSingle()
 
     const role = (roleRow?.role ?? 'user') as Role
+
+    // The only action open to every signed-in user, and only for their own account.
+    if (action === 'deleteOwnAccount') {
+      if (body.confirm !== true) return json({ error: 'Confirmation required.' }, 400)
+      if (role === 'owner') {
+        const { count, error } = await adminClient
+          .from('user_roles')
+          .select('user_id', { count: 'exact', head: true })
+          .eq('role', 'owner')
+        if (error) return json({ error: error.message }, 500)
+        if ((count ?? 0) < 2) {
+          return json({ error: 'Make someone else an owner before deleting this account.' }, 400)
+        }
+      }
+      // Every Pack table cascades from the login, so this removes the data too.
+      const { error } = await adminClient.auth.admin.deleteUser(user.id)
+      if (error) return json({ error: error.message }, 400)
+      return json({ ok: true })
+    }
+
     if (!can(role, 'support')) {
       return json({ error: 'Access denied.' }, 403)
     }
-
-    const body = req.method === 'GET' ? {} : await req.json().catch(() => ({}))
-    const action = (body.action ?? new URL(req.url).searchParams.get('action') ?? '') as string
 
     const audit = async (
       actionName: string,
@@ -120,7 +140,7 @@ Deno.serve(async (req) => {
       before?: unknown,
       after?: unknown,
     ) => {
-      await adminClient.from('admin_audit_log').insert({
+      const { error } = await adminClient.from('admin_audit_log').insert({
         admin_user_id: user.id,
         admin_role: role,
         action: actionName,
@@ -130,6 +150,31 @@ Deno.serve(async (req) => {
         after_status: after ?? null,
         user_agent: req.headers.get('user-agent'),
       })
+      if (error) console.error('Audit entry not saved', actionName, error.message)
+    }
+
+    /** Staff may only act on accounts below their own role; owners may act on anyone. */
+    const denyTarget = async (targetId: string, options: { allowSelf?: boolean } = {}) => {
+      if (role === 'owner') return null
+      if (targetId === user.id) {
+        return options.allowSelf
+          ? null
+          : json({ error: 'Use Settings → Account for your own account.' }, 403)
+      }
+      const { data, error } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', targetId)
+        .maybeSingle()
+      if (error) return json({ error: 'Could not check that account’s role.' }, 500)
+      const targetRole = (data?.role ?? 'user') as Role
+      if (ROLE_RANK[role] > ROLE_RANK[targetRole]) return null
+      return json({ error: `Only an owner can do this to ${targetRole} accounts.` }, 403)
+    }
+
+    const revokeSessions = async (targetId: string): Promise<string | null> => {
+      const { error } = await adminClient.rpc('revoke_user_sessions', { target_user: targetId })
+      return error ? `Could not sign the user out: ${error.message}` : null
     }
 
     switch (action) {
@@ -271,6 +316,9 @@ Deno.serve(async (req) => {
         const targetId = body.userId as string
         if (!targetId) return json({ error: 'userId required' }, 400)
 
+        const denied = await denyTarget(targetId, { allowSelf: true })
+        if (denied) return denied
+
         const firstName = body.firstName != null ? String(body.firstName).trim() : undefined
         const lastName = body.lastName != null ? String(body.lastName).trim() : undefined
         const displayName =
@@ -324,6 +372,8 @@ Deno.serve(async (req) => {
         if (!targetId || !email.includes('@')) {
           return json({ error: 'userId and valid email required' }, 400)
         }
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
 
         const { data: beforeAuth } = await adminClient.auth.admin.getUserById(targetId)
         const { error } = await adminClient.auth.admin.updateUserById(targetId, {
@@ -355,38 +405,46 @@ Deno.serve(async (req) => {
         if (password.length < 8) {
           return json({ error: 'Password must be at least 8 characters.' }, 400)
         }
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
 
         const { error } = await adminClient.auth.admin.updateUserById(targetId, { password })
         if (error) return json({ error: error.message }, 400)
         await audit('user_password_set', targetId, body.reason)
+        const revokeError = await revokeSessions(targetId)
+        if (revokeError) return json({ error: `Password set. ${revokeError}` }, 500)
         return json({ ok: true })
       }
 
-      case 'sendPasswordReset': {
-        if (!can(role, 'support')) return json({ error: 'Forbidden' }, 403)
-        const email = body.email as string
-        if (!email) return json({ error: 'email required' }, 400)
-        const redirectTo = body.redirectTo as string | undefined
-        const { error } = await adminClient.auth.resetPasswordForEmail(email, {
-          redirectTo,
-        })
-        if (error) return json({ error: error.message }, 400)
-        await audit('password_reset_sent', body.userId ?? null, body.reason)
-        return json({ ok: true })
-      }
-
+      case 'sendPasswordReset':
       case 'resendVerification': {
-        if (!can(role, 'support')) return json({ error: 'Forbidden' }, 403)
-        const email = body.email as string
-        if (!email) return json({ error: 'email required' }, 400)
-        // Invite/resend via generateLink + email is preferred; use admin generateLink
-        const { data, error } = await adminClient.auth.admin.generateLink({
-          type: 'signup',
-          email,
-        })
+        const targetId = body.userId as string
+        if (!targetId) return json({ error: 'userId required' }, 400)
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
+
+        // Use the account's own address, never one sent by the browser.
+        const { data: target, error: targetError } =
+          await adminClient.auth.admin.getUserById(targetId)
+        const email = target?.user?.email
+        if (targetError || !email) return json({ error: 'That account has no email.' }, 400)
+
+        if (action === 'sendPasswordReset') {
+          const { error } = await adminClient.auth.resetPasswordForEmail(email, {
+            redirectTo: body.redirectTo as string | undefined,
+          })
+          if (error) return json({ error: error.message }, 400)
+          await audit('password_reset_sent', targetId, body.reason)
+          return json({ ok: true })
+        }
+
+        if (target.user.email_confirmed_at) {
+          return json({ error: 'That email is already verified.' }, 400)
+        }
+        const { error } = await adminClient.auth.resend({ type: 'signup', email })
         if (error) return json({ error: error.message }, 400)
-        await audit('verification_email_sent', body.userId ?? null, body.reason)
-        return json({ ok: true, linkGenerated: !!data })
+        await audit('verification_email_sent', targetId, body.reason)
+        return json({ ok: true })
       }
 
       case 'suspendUser': {
@@ -394,6 +452,8 @@ Deno.serve(async (req) => {
         const targetId = body.userId as string
         if (!targetId) return json({ error: 'userId required' }, 400)
         if (targetId === user.id) return json({ error: 'Cannot suspend yourself.' }, 400)
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
 
         const { data: before } = await adminClient
           .from('user_pack_stats')
@@ -401,15 +461,18 @@ Deno.serve(async (req) => {
           .eq('user_id', targetId)
           .maybeSingle()
 
-        await adminClient.auth.admin.updateUserById(targetId, {
+        const { error: banError } = await adminClient.auth.admin.updateUserById(targetId, {
           ban_duration: '876600h',
         })
+        if (banError) return json({ error: banError.message }, 400)
         await adminClient.from('user_pack_stats').upsert({
           user_id: targetId,
           account_status: 'suspended',
           updated_at: new Date().toISOString(),
         })
         await audit('account_suspended', targetId, body.reason, before, { account_status: 'suspended' })
+        const revokeError = await revokeSessions(targetId)
+        if (revokeError) return json({ error: `Account suspended. ${revokeError}` }, 500)
         return json({ ok: true })
       }
 
@@ -417,6 +480,8 @@ Deno.serve(async (req) => {
         if (!can(role, 'admin')) return json({ error: 'Forbidden' }, 403)
         const targetId = body.userId as string
         if (!targetId) return json({ error: 'userId required' }, 400)
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
 
         const { data: before } = await adminClient
           .from('user_pack_stats')
@@ -424,7 +489,10 @@ Deno.serve(async (req) => {
           .eq('user_id', targetId)
           .maybeSingle()
 
-        await adminClient.auth.admin.updateUserById(targetId, { ban_duration: 'none' })
+        const { error: unbanError } = await adminClient.auth.admin.updateUserById(targetId, {
+          ban_duration: 'none',
+        })
+        if (unbanError) return json({ error: unbanError.message }, 400)
         await adminClient.from('user_pack_stats').upsert({
           user_id: targetId,
           account_status: 'active',
@@ -438,8 +506,10 @@ Deno.serve(async (req) => {
         if (!can(role, 'support')) return json({ error: 'Forbidden' }, 403)
         const targetId = body.userId as string
         if (!targetId) return json({ error: 'userId required' }, 400)
-        const { error } = await adminClient.auth.admin.signOut(targetId, 'global')
-        if (error) return json({ error: error.message }, 400)
+        const denied = await denyTarget(targetId)
+        if (denied) return denied
+        const revokeError = await revokeSessions(targetId)
+        if (revokeError) return json({ error: revokeError }, 500)
         await audit('sessions_revoked', targetId, body.reason)
         return json({ ok: true })
       }
@@ -448,7 +518,7 @@ Deno.serve(async (req) => {
         if (!can(role, 'owner')) return json({ error: 'Only owners can assign roles.' }, 403)
         const targetId = body.userId as string
         const nextRole = body.role as Role
-        if (!targetId || !ROLE_RANK[nextRole]) return json({ error: 'Invalid role change.' }, 400)
+        if (!targetId || !Object.hasOwn(ROLE_RANK, nextRole)) return json({ error: 'Invalid role change.' }, 400)
         if (targetId === user.id && nextRole !== 'owner') {
           return json({ error: 'Owners cannot demote themselves.' }, 400)
         }
@@ -459,12 +529,13 @@ Deno.serve(async (req) => {
           .eq('user_id', targetId)
           .maybeSingle()
 
-        await adminClient.from('user_roles').upsert({
+        const { error } = await adminClient.from('user_roles').upsert({
           user_id: targetId,
           role: nextRole,
           assigned_by: user.id,
           updated_at: new Date().toISOString(),
         })
+        if (error) return json({ error: error.message }, 400)
         await audit('role_changed', targetId, body.reason, before, { role: nextRole })
         return json({ ok: true })
       }
@@ -476,9 +547,10 @@ Deno.serve(async (req) => {
         if (targetId === user.id) return json({ error: 'Cannot delete yourself.' }, 400)
         if (!body.confirm) return json({ error: 'Confirmation required.' }, 400)
 
-        await audit('user_account_deleted', targetId, body.reason)
         const { error } = await adminClient.auth.admin.deleteUser(targetId)
         if (error) return json({ error: error.message }, 400)
+        // The account is gone, so its id is kept as plain data, not as a reference.
+        await audit('user_account_deleted', null, body.reason, { user_id: targetId })
         return json({ ok: true })
       }
 
@@ -585,6 +657,9 @@ Deno.serve(async (req) => {
         const key = body.key as string
         const enabled = !!body.enabled
         if (!key) return json({ error: 'key required' }, 400)
+        if (['maintenance_mode', 'read_only_mode'].includes(key) && role !== 'owner') {
+          return json({ error: 'Only an owner can change maintenance mode.' }, 403)
+        }
 
         const { data: before } = await adminClient
           .from('feature_flags')

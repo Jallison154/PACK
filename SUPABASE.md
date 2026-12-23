@@ -27,6 +27,7 @@ In **Supabase → SQL Editor**, run these files **in order**:
 13. `supabase/migrations/013_fix_deleted_at_and_stats.sql` (adds missing `deleted_at` + refreshes admin counts)
 14. `supabase/migrations/014_admin_storage_bytes.sql` (estimates cloud storage per user for Admin)
 15. `supabase/migrations/015_report_device_storage.sql` (device DB size from client → Admin, matches Settings)
+16. `supabase/migrations/016_admin_security.sql` (staff sign-out and account deletion; run before deploying `admin-api`)
 
 If Pack Sync upserts fail with HTTP **400** / **PGRST204** (“Could not find the '…' column”), run migration **008** in the SQL Editor, then Sync Now.
 
@@ -91,7 +92,7 @@ Cloud sync and secure auth require **HTTPS** in production.
 
 ## 7. Account deletion
 
-Deleting an account in **Settings → Account** removes all Pack data from PostgreSQL for that user. The Supabase Auth user record may remain until removed via Supabase Admin or an Edge Function with the service role key.
+Deleting an account in **Settings → Account** deletes the login and all of that user's cloud data. It needs the `admin-api` Edge Function; without it nothing is deleted and the user sees an error.
 
 ## 8. Local-only mode
 

@@ -31,6 +31,8 @@ set role = 'owner', updated_at = now();
 
 ## Deploy Edge Function
 
+Run `016_admin_security.sql` first. Sign-out, suspension and account deletion depend on it.
+
 ```bash
 supabase functions deploy admin-api
 ```
@@ -47,10 +49,13 @@ Ensure secrets exist on the function runtime (not in `VITE_*`):
 |---|---|---|---|---|
 | Open `/admin` | no | yes | yes | yes |
 | View users / diagnostics | | yes | yes | yes |
-| Suspend / reactivate | | | yes | yes |
+| Password reset / verification email / sign out / edit name (lower roles only) | | yes | yes | yes |
+| Suspend / reactivate / change email or password (lower roles only) | | | yes | yes |
 | Feature flags / health writes | | | yes | yes |
 | Assign roles / delete users / settings | | | | yes |
 | View private Pack Member content | never (V1) | never | never | never |
+
+Staff can only act on accounts below their own role, so only an owner can change an admin or owner account. The Edge Function enforces this.
 
 ## Privacy
 

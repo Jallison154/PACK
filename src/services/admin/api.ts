@@ -26,7 +26,18 @@ async function callAdminApi<T>(
   })
 
   if (error) {
-    return { data: null, error: error.message || 'Admin API request failed.' }
+    // The server's explanation is in the response body, not in error.message.
+    const response = (error as { context?: unknown }).context
+    const details =
+      response instanceof Response
+        ? ((await response.json().catch(() => null)) as { error?: unknown } | null)
+        : null
+    return {
+      data: null,
+      error: details?.error
+        ? String(details.error)
+        : error.message || 'Admin API request failed.',
+    }
   }
 
   if (data && typeof data === 'object' && 'error' in data && data.error) {
@@ -34,6 +45,11 @@ async function callAdminApi<T>(
   }
 
   return { data: data as T, error: null }
+}
+
+/** Delete the signed-in user's own login. Their cloud data is removed with it. */
+export async function deleteOwnAccount() {
+  return callAdminApi<{ ok: boolean }>('deleteOwnAccount', { confirm: true })
 }
 
 export async function fetchMyAdminRole(): Promise<{
@@ -175,12 +191,12 @@ export async function fetchSupportNotesLocal(userId: string): Promise<SupportNot
   return (data ?? []) as SupportNote[]
 }
 
-export async function adminSendPasswordReset(email: string, userId?: string, reason?: string) {
-  return callAdminApi<{ ok: boolean }>('sendPasswordReset', { email, userId, reason })
+export async function adminSendPasswordReset(userId: string, reason?: string) {
+  return callAdminApi<{ ok: boolean }>('sendPasswordReset', { userId, reason })
 }
 
-export async function adminResendVerification(email: string, userId?: string, reason?: string) {
-  return callAdminApi<{ ok: boolean }>('resendVerification', { email, userId, reason })
+export async function adminResendVerification(userId: string, reason?: string) {
+  return callAdminApi<{ ok: boolean }>('resendVerification', { userId, reason })
 }
 
 export async function adminSuspendUser(userId: string, reason?: string) {

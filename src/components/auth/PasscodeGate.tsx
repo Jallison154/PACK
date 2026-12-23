@@ -2,20 +2,25 @@ import { useState, type ReactNode, type FormEvent } from 'react'
 import { motion } from 'framer-motion'
 import { Button } from '../ui/Button'
 import { PackLogo } from '../brand/PackLogo'
+import { isPasscodeSet, verifyPasscode } from '../../utils/passcode'
 
 export function PasscodeGate({ children }: { children: ReactNode }) {
   const [unlocked, setUnlocked] = useState(
-    () => sessionStorage.getItem('pack_unlocked') === 'true' || !localStorage.getItem('pack_passcode'),
+    () => sessionStorage.getItem('pack_unlocked') === 'true' || !isPasscodeSet(),
   )
   const [code, setCode] = useState('')
   const [error, setError] = useState(false)
+  const [checking, setChecking] = useState(false)
 
   if (unlocked) return <>{children}</>
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    const stored = localStorage.getItem('pack_passcode')
-    if (code === stored) {
+    if (checking) return
+    setChecking(true)
+    const correct = await verifyPasscode(code).catch(() => false)
+    setChecking(false)
+    if (correct) {
       sessionStorage.setItem('pack_unlocked', 'true')
       setUnlocked(true)
     } else {
@@ -29,7 +34,7 @@ export function PasscodeGate({ children }: { children: ReactNode }) {
       <motion.form
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        onSubmit={handleSubmit}
+        onSubmit={(e) => void handleSubmit(e)}
         className="w-full max-w-sm text-center"
       >
         <PackLogo size="md" className="mx-auto mb-5" />
@@ -49,7 +54,7 @@ export function PasscodeGate({ children }: { children: ReactNode }) {
           autoFocus
         />
         {error && <p className="text-pack-danger mt-2 text-sm">Incorrect passcode</p>}
-        <Button type="submit" className="mt-6 w-full" disabled={code.length < 4}>
+        <Button type="submit" className="mt-6 w-full" disabled={checking || code.length < 4}>
           Unlock
         </Button>
       </motion.form>

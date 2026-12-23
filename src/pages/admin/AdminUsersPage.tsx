@@ -18,7 +18,7 @@ import {
   fetchAdminUser,
   fetchAdminUsers,
 } from '../../services/admin/api'
-import type { AdminDirectoryUser, AdminRole } from '../../admin/types'
+import { canActOnRole, type AdminDirectoryUser, type AdminRole } from '../../admin/types'
 import { useAdmin } from '../../context/AdminContext'
 import { useAuth } from '../../context/AuthContext'
 import { useUserDatabase } from '../../context/UserDatabaseContext'
@@ -465,6 +465,8 @@ function UserDetailPanel({
   onClose: () => void
   onMessage: (msg: string) => void
 }) {
+  const { role: myRole } = useAdmin()
+  const canAct = canActOnRole(myRole, user.role)
   const [detail, setDetail] = useState<Awaited<ReturnType<typeof fetchAdminUser>>['data']>(null)
   const [busy, setBusy] = useState(false)
   const [reason, setReason] = useState('')
@@ -611,7 +613,9 @@ function UserDetailPanel({
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-pack-text text-sm font-medium">Account data</h3>
           {!editingProfile ? (
-            <AdminButton onClick={() => setEditingProfile(true)}>Edit</AdminButton>
+            <AdminButton disabled={!canAct} onClick={() => setEditingProfile(true)}>
+              Edit
+            </AdminButton>
           ) : (
             <AdminButton
               onClick={() => {
@@ -673,7 +677,7 @@ function UserDetailPanel({
               Save profile
             </AdminButton>
 
-            {canManageUsers && (
+            {canManageUsers && canAct && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block sm:col-span-2">
                   <span className="text-pack-text-muted text-xs uppercase tracking-wide">Email</span>
@@ -738,14 +742,19 @@ function UserDetailPanel({
         />
       </div>
 
+      {!canAct && (
+        <p className="text-pack-text-muted text-xs">
+          Only an owner can change {user.role} accounts.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
-        {user.email && (
+        {canAct && user.email && (
           <>
             <AdminButton
               disabled={busy}
               onClick={() =>
                 void run('Send password reset', () =>
-                  adminSendPasswordReset(user.email!, user.user_id, reason),
+                  adminSendPasswordReset(user.user_id, reason),
                 )
               }
             >
@@ -755,7 +764,7 @@ function UserDetailPanel({
               disabled={busy}
               onClick={() =>
                 void run('Resend verification', () =>
-                  adminResendVerification(user.email!, user.user_id, reason),
+                  adminResendVerification(user.user_id, reason),
                 )
               }
             >
@@ -763,7 +772,7 @@ function UserDetailPanel({
             </AdminButton>
           </>
         )}
-        {canManageUsers && (
+        {canManageUsers && canAct && (
           <>
             {user.account_status === 'active' ? (
               <AdminButton

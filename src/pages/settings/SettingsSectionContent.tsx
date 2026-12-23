@@ -118,7 +118,7 @@ function PrivacySettings() {
         label="Passcode Lock"
         description="Require a passcode to open Pack"
         enabled={passcodeLock}
-        onChange={handlePasscode}
+        onChange={(enabled) => void handlePasscode(enabled)}
       />
       <InfoRow label="Location permission" value={locationStatus} />
     </SettingsDetailCard>
