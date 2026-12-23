@@ -10,7 +10,7 @@ import {
 import type { Session, User } from '@supabase/supabase-js'
 import { getSupabase, getPasswordResetRedirectUrl } from '../lib/supabase'
 import { isCloudSyncAvailable } from '../lib/env'
-import { deleteCloudAccountData } from '../services/sync/engine'
+import { deleteOwnAccount } from '../services/admin/api'
 import { clearAuthenticatedSession } from '../services/auth/sessionCleanup'
 import { setSyncMode, SYNC_STORAGE_KEYS } from '../services/sync/types'
 import { recordSyncError } from '../services/sync/diagnostics'
@@ -262,12 +262,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!supabase || !user) return { error: 'Not signed in.' }
 
     try {
-      await deleteCloudAccountData(user.id)
+      const { error } = await deleteOwnAccount()
+      if (error) return { error: `Your account was not deleted. ${error}` }
       localStorage.removeItem(SYNC_STORAGE_KEYS.migrationDone)
       localStorage.removeItem(SYNC_STORAGE_KEYS.lastSyncAt)
       await clearAuthenticatedSession(user.id)
       setSyncMode('local')
-      await supabase.auth.signOut()
+      // The login no longer exists, so only this device's session needs clearing.
+      await supabase.auth.signOut({ scope: 'local' })
       return { error: null }
     } catch (e) {
       return { error: e instanceof Error ? e.message : 'Failed to delete account data.' }

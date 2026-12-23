@@ -263,7 +263,7 @@ export function AdminSupportPage() {
                   disabled={busy}
                   onClick={() =>
                     void run('Send password reset', () =>
-                      adminSendPasswordReset(selected.email!, selected.user_id, 'support'),
+                      adminSendPasswordReset(selected.user_id, 'support'),
                     )
                   }
                 >
@@ -273,7 +273,7 @@ export function AdminSupportPage() {
                   disabled={busy}
                   onClick={() =>
                     void run('Resend verification', () =>
-                      adminResendVerification(selected.email!, selected.user_id, 'support'),
+                      adminResendVerification(selected.user_id, 'support'),
                     )
                   }
                 >

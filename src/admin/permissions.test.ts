@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canAccessAdmin,
+  canActOnRole,
   canAssignRoles,
   canDeleteUsers,
   canManageUsers,
@@ -60,5 +61,14 @@ describe('admin permissions', () => {
     expect(roleAtLeast('admin', 'support')).toBe(true)
     expect(roleAtLeast('support', 'admin')).toBe(false)
     expect(roleAtLeast('owner', 'admin')).toBe(true)
+  })
+
+  it('lets staff act only on lower roles, and owners on anyone', () => {
+    expect(canActOnRole('admin', 'owner')).toBe(false)
+    expect(canActOnRole('admin', 'admin')).toBe(false)
+    expect(canActOnRole('admin', 'support')).toBe(true)
+    expect(canActOnRole('support', 'user')).toBe(true)
+    expect(canActOnRole('user', 'user')).toBe(false)
+    expect(canActOnRole('owner', 'owner')).toBe(true)
   })
 })

@@ -31,6 +31,11 @@ export function canDeleteUsers(role: AdminRole): boolean {
   return role === 'owner'
 }
 
+/** Mirrors the server rule: staff act only on lower roles; owners act on anyone. */
+export function canActOnRole(role: AdminRole, target: AdminRole): boolean {
+  return role === 'owner' || (canAccessAdmin(role) && ROLE_RANK[role] > ROLE_RANK[target])
+}
+
 export function canViewPrivatePackContent(_role: AdminRole): boolean {
   // Version 1: never expose private Pack content in admin UI.
   return false

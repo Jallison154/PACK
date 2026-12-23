@@ -163,7 +163,7 @@ export function AccountSettings() {
   const handleDeleteAccount = async () => {
     if (
       !window.confirm(
-        'Delete all Pack data linked to your account? Export your data first if you want a backup. This cannot be undone.',
+        'Delete your account and all of its cloud data? Export your data first if you want a backup. This cannot be undone.',
       )
     ) {
       return
@@ -173,7 +173,7 @@ export function AccountSettings() {
     const result = await deleteAccount()
     setLoading(false)
     if (result.error) setError(result.error)
-    else setMessage('Account data deleted. You have been signed out.')
+    else setMessage('Account deleted. You have been signed out.')
   }
 
   const handleSignOutAll = async () => {

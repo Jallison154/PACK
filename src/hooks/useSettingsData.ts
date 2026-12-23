@@ -7,6 +7,7 @@ import {
   createAutomaticBackup,
 } from '../services/export'
 import { db } from '../db/database'
+import { clearPasscode, isPasscodeSet, setPasscode } from '../utils/passcode'
 import { formatBytes } from '../utils/settings'
 
 export function useLocationPermissionStatus() {
@@ -120,18 +121,21 @@ export function useDataActions() {
 
 export function usePasscodeLock() {
   const [passcodeLock, setPasscodeLock] = useState(
-    () => localStorage.getItem('pack_passcode') !== null,
+    isPasscodeSet,
   )
 
-  const handlePasscode = useCallback((enabled: boolean) => {
+  const handlePasscode = useCallback(async (enabled: boolean) => {
     if (enabled) {
       const code = prompt('Set a 4-digit passcode:')
-      if (code && code.length === 4) {
-        localStorage.setItem('pack_passcode', code)
+      if (code === null) return
+      try {
+        await setPasscode(code)
         setPasscodeLock(true)
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Could not set the passcode.')
       }
     } else {
-      localStorage.removeItem('pack_passcode')
+      clearPasscode()
       setPasscodeLock(false)
     }
   }, [])
